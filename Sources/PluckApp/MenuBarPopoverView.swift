@@ -187,6 +187,29 @@ struct MenuBarPopoverView: View {
             Divider().opacity(0.3)
 
             // Minimal Footer
+            if let update = appState.availableUpdate {
+                Button {
+                    onClosePopover()
+                    NSWorkspace.shared.open(update.htmlURL)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.blue)
+                        Text("发现新版本 v\(update.version)")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                        Text("前往更新")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.blue)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
             HStack(spacing: 12) {
                 Toggle("开机自启", isOn: Binding(
                     get: { appState.config.launchAtLogin },
@@ -214,6 +237,7 @@ struct MenuBarPopoverView: View {
         }
         .padding(12)
         .frame(width: 304)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onAppear {
             appState.refreshStats()
         }

@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var screenshotController: ScreenshotOverlayController!
     private var ocrTranslateController: OCRTranslateWindowController!
     private var statusItem: NSStatusItem!
-    private var popover: NSPopover!
+    private var statusPanelController = StatusMenuPanelController()
     private var analyticsWindow: NSWindow?
     private var settingsWindow: NSWindow?
 
@@ -100,24 +100,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.image?.isTemplate = true
             button.action = #selector(handleStatusBarClick(_:))
             button.target = self
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         }
 
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentSize = NSSize(width: 304, height: 340)
-        popover.contentViewController = NSHostingController(
-            rootView: MenuBarPopoverView(
+        statusPanelController.setRootView(
+            MenuBarPopoverView(
                 appState: appState,
                 onOpenPanel: { [weak self] in self?.panelController.show() },
                 onStartScreenshot: { [weak self] in self?.screenshotController.startCapture() },
                 onStartDelayedScreenshot: { [weak self] in self?.startDelayedCapture() },
                 onOpenAnalytics: { [weak self] in self?.openAnalyticsWindow() },
                 onOpenSettings: { [weak self] in self?.openSettingsWindow() },
-                onClosePopover: { [weak self] in self?.popover.performClose(nil) }
+                onClosePopover: { [weak self] in self?.statusPanelController.close() }
             )
         )
-        self.popover = popover
     }
 
     private func startDelayedCapture() {
@@ -130,19 +126,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func handleStatusBarClick(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
-        let isRightClick = event?.type == .rightMouseUp
+        let isRightClick = event?.type == .rightMouseDown || event?.type == .rightMouseUp
 
         if appState.config.menuBarClickMode == .togglePanel && !isRightClick {
             panelController.toggle()
             return
         }
 
-        if popover.isShown {
-            popover.performClose(sender)
-        } else {
-            appState.refreshStats()
-            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+        statusPanelController.toggle(relativeTo: sender) { [weak self] in
+            self?.appState.refreshStats()
         }
     }
 

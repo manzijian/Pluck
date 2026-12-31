@@ -25,7 +25,11 @@ final class ScreenshotOverlayPanel: NSPanel {
     var onEscape: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
@@ -147,12 +151,15 @@ final class ScreenshotOverlayController {
                         backing: .buffered,
                         defer: false
                     )
-                    panel.level = .screenSaver
+                    panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 1)
+                    panel.animationBehavior = .none
                     panel.isOpaque = false
                     panel.backgroundColor = .clear
                     panel.hasShadow = false
+                    panel.hidesOnDeactivate = false
                     panel.acceptsMouseMovedEvents = true
                     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+                    panel.setFrame(screen, display: false)
                     panel.onEscape = { [weak self] in
                         self?.dismissAll()
                     }
@@ -184,15 +191,22 @@ final class ScreenshotOverlayController {
                         }
                     )
                     panel.contentView = canvasView
+                    canvasView.layoutSubtreeIfNeeded()
                     panels.append(panel)
                     if NSMouseInRect(mouseLoc, screen, false) {
                         keyPanel = panel
                     }
-                    panel.orderFrontRegardless()
                 }
 
-                NSApp.activate(ignoringOtherApps: true)
-                (keyPanel ?? panels.first)?.makeKeyAndOrderFront(nil)
+                CATransaction.flush()
+                let primaryTarget = keyPanel ?? panels.first
+                for panel in panels where panel !== primaryTarget {
+                    panel.orderFrontRegardless()
+                }
+                if let primaryTarget {
+                    primaryTarget.makeKeyAndOrderFront(nil)
+                    primaryTarget.makeFirstResponder(primaryTarget.contentView)
+                }
             } catch {
                 dismissAll()
             }
@@ -268,7 +282,7 @@ final class ScreenshotOverlayController {
 // MARK: - 4-Layer Hardware Accelerated Screenshot Canvas
 
 @MainActor
-private final class ScreenshotCanvasNSView: NSView {
+private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
     private enum Mode {
         case hovering
         case draggingNew(anchor: CGPoint)
@@ -378,12 +392,14 @@ private final class ScreenshotCanvasNSView: NSView {
 
         // 1. Static GPU background texture (uploaded once)
         backgroundLayer.frame = bounds
+        backgroundLayer.contentsScale = scale
         backgroundLayer.contents = cgImage
         backgroundLayer.contentsGravity = .resize
         root.addSublayer(backgroundLayer)
 
         // 2. Dim cutout mask layer
         dimMaskLayer.frame = bounds
+        dimMaskLayer.contentsScale = scale
         dimMaskLayer.fillRule = .evenOdd
         dimMaskLayer.fillColor = NSColor.black.withAlphaComponent(0.42).cgColor
         root.addSublayer(dimMaskLayer)
@@ -406,6 +422,7 @@ private final class ScreenshotCanvasNSView: NSView {
 
         // 5. Crisp selection border
         borderLayer.frame = bounds
+        borderLayer.contentsScale = scale
         borderLayer.fillColor = nil
         borderLayer.strokeColor = NSColor.systemCyan.cgColor
         borderLayer.lineWidth = 1.8
@@ -485,8 +502,10 @@ private final class ScreenshotCanvasNSView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         mousePoint = pt
         if case .hovering = mode {
-            window?.makeKey()
-            window?.makeFirstResponder(self)
+            if window?.isKeyWindow != true {
+                window?.makeKey()
+                window?.makeFirstResponder(self)
+            }
             NSCursor.crosshair.set()
             updateHoveredWindow(at: pt)
             syncLayers(animatedMask: false)
@@ -505,9 +524,8 @@ private final class ScreenshotCanvasNSView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         mousePoint = pt
         if case .hovering = mode {
-            let previous = hoveredWindowRect
             updateHoveredWindow(at: pt)
-            syncLayers(animatedMask: previous != hoveredWindowRect)
+            syncLayers(animatedMask: false)
         } else if case .selected = mode {
             updateCursor(at: pt)
         }
@@ -697,12 +715,7 @@ private final class ScreenshotCanvasNSView: NSView {
 
     private func syncLayers(animatedMask: Bool) {
         CATransaction.begin()
-        if animatedMask {
-            CATransaction.setAnimationDuration(0.065)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-        } else {
-            CATransaction.setDisableActions(true)
-        }
+        CATransaction.setDisableActions(true)
 
         let activeRect = selectionRect ?? hoveredWindowRect
         let maskPath = CGMutablePath()
@@ -947,16 +960,44 @@ private final class ScreenshotCanvasNSView: NSView {
 
     private func beginTextInput(at pt: CGPoint) {
         commitActiveTextFieldIfNeeded()
-        let tf = NSTextField(frame: NSRect(x: pt.x, y: pt.y - 12, width: 220, height: 26))
+
+        let boxWidth: CGFloat = 220
+        let boxHeight: CGFloat = 28
+        var originX = pt.x
+        var originY = pt.y - boxHeight / 2
+        if let sel = selectionRect {
+            originX = max(sel.minX + 4, min(originX, max(sel.minX + 4, sel.maxX - boxWidth - 4)))
+            originY = max(sel.minY + 4, min(originY, max(sel.minY + 4, sel.maxY - boxHeight - 4)))
+        }
+
+        let tf = NSTextField(frame: NSRect(x: originX, y: originY, width: boxWidth, height: boxHeight))
+        tf.isEditable = true
+        tf.isSelectable = true
         tf.isBezeled = false
         tf.drawsBackground = true
-        tf.backgroundColor = NSColor.black.withAlphaComponent(0.35)
+        tf.backgroundColor = NSColor.black.withAlphaComponent(0.58)
         tf.textColor = toolbarModel.strokeColor
         tf.font = .systemFont(ofSize: 16, weight: .semibold)
+        tf.placeholderAttributedString = NSAttributedString(
+            string: "输入文字…",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 14, weight: .regular),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.5)
+            ]
+        )
         tf.focusRingType = .none
+        tf.wantsLayer = true
+        tf.layer?.cornerRadius = 5
+        tf.layer?.borderWidth = 1
+        tf.layer?.borderColor = NSColor.systemCyan.withAlphaComponent(0.9).cgColor
+        tf.delegate = self
         tf.target = self
         tf.action = #selector(textInputCommitted(_:))
         addSubview(tf)
+
+        // AppKit field editor / IME (TSM) requires app activation to accept typed characters cleanly
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(tf)
         activeTextField = tf
     }
@@ -965,10 +1006,32 @@ private final class ScreenshotCanvasNSView: NSView {
         commitActiveTextFieldIfNeeded()
     }
 
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if !textView.hasMarkedText() {
+                commitActiveTextFieldIfNeeded()
+                return true
+            }
+            return false
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            cancelActiveTextField()
+            return true
+        }
+        return false
+    }
+
+    private func cancelActiveTextField() {
+        guard let tf = activeTextField else { return }
+        tf.removeFromSuperview()
+        activeTextField = nil
+        window?.makeFirstResponder(self)
+    }
+
     private func commitActiveTextFieldIfNeeded() {
         guard let tf = activeTextField else { return }
         let value = tf.stringValue.trimmingCharacters(in: .newlines)
-        let origin = CGPoint(x: tf.frame.minX, y: tf.frame.minY)
+        let origin = CGPoint(x: tf.frame.minX + 2, y: tf.frame.minY + 4)
         tf.removeFromSuperview()
         activeTextField = nil
         window?.makeFirstResponder(self)

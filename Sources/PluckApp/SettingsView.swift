@@ -151,7 +151,7 @@ struct SettingsView: View {
         guard !isCheckingUpdate else { return }
         isCheckingUpdate = true
         Task { @MainActor in
-            let result = await UpdateChecker.checkForUpdates()
+            let result = await appState.checkForUpdatesInBackground()
             updateStatus = result
             isCheckingUpdate = false
         }

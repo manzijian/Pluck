@@ -33,10 +33,12 @@ final class AppState {
     var storageBytes: Int64 = 0
     var pinnedScreenCount: Int = 0
     var arePinnedScreensHidden: Bool = false
+    var availableUpdate: GitHubReleaseInfo?
 
     private var monitor: PasteboardMonitor?
     private var hotKeyManager: HotKeyManager?
     private var pruneTimer: Timer?
+    private var updateCheckTimer: Timer?
     private var toastTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
 
@@ -97,6 +99,28 @@ final class AppState {
             }
         }
         pruneExpiredNow()
+
+        // Lightweight GitHub Releases update check 8s after launch and every 24h
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            await self?.checkForUpdatesInBackground()
+        }
+        updateCheckTimer = Timer.scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.checkForUpdatesInBackground()
+            }
+        }
+    }
+
+    @discardableResult
+    func checkForUpdatesInBackground() async -> UpdateCheckStatus {
+        let status = await UpdateChecker.checkForUpdates()
+        if case .updateAvailable(_, let release) = status {
+            availableUpdate = release
+        } else if case .upToDate = status {
+            availableUpdate = nil
+        }
+        return status
     }
 
     func reloadItems() {
