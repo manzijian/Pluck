@@ -1,6 +1,68 @@
 import Foundation
 import AppKit
 
+public enum SensitiveContentFilter {
+    private static let patterns: [NSRegularExpression] = {
+        let raw = [
+            // API tokens & provider secrets
+            #"\bsk-[A-Za-z0-9_-]{20,}\b"#,
+            #"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"#,
+            #"\bgithub_pat_[A-Za-z0-9_]{20,}\b"#,
+            #"\bAIza[0-9A-Za-z_-]{30,}\b"#,
+            #"\bAKIA[0-9A-Z]{16}\b"#,
+            #"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"#,
+            #"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"#,
+            #"(?i)\bbearer\s+[A-Za-z0-9._-]{16,}"#,
+            #"-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----"#,
+            // Explicit password / secret / key assignments
+            #"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key)\b\s*[:=]\s*\S{4,}"#
+        ]
+        return raw.compactMap { try? NSRegularExpression(pattern: $0) }
+    }()
+
+    private static let cardCandidateRegex = try? NSRegularExpression(pattern: #"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"#)
+
+    public static func containsSensitiveData(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let ns = text as NSString
+        let range = NSRange(location: 0, length: ns.length)
+
+        for regex in patterns {
+            if regex.firstMatch(in: text, range: range) != nil {
+                return true
+            }
+        }
+
+        if let cardRegex = cardCandidateRegex {
+            let matches = cardRegex.matches(in: text, range: range)
+            for match in matches {
+                let raw = ns.substring(with: match.range)
+                let digits = raw.filter(\.isNumber)
+                if (13...19).contains(digits.count), passesLuhnCheck(digits) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func passesLuhnCheck(_ digits: String) -> Bool {
+        let chars = Array(digits)
+        guard Set(chars).count > 1 else { return false }
+        var sum = 0
+        for (idx, ch) in chars.reversed().enumerated() {
+            guard let val = ch.wholeNumberValue else { return false }
+            if idx % 2 == 1 {
+                let doubled = val * 2
+                sum += doubled > 9 ? doubled - 9 : doubled
+            } else {
+                sum += val
+            }
+        }
+        return sum % 10 == 0
+    }
+}
+
 public final class MCPServerHandler: @unchecked Sendable {
     private let store: SQLiteStore
     private let configStore: ConfigStore
@@ -125,7 +187,11 @@ public final class MCPServerHandler: @unchecked Sendable {
 
         switch name {
         case "get_recent_clipboard":
-            let limit = min(50, max(1, (arguments["limit"] as? Int) ?? 10))
+            guard config.mcpReadScope != .searchOnly else {
+                return textToolResponse("Direct recent listing is disabled under 'searchOnly' MCP scope in Pluck settings.", isError: true)
+            }
+            let maxAllowed = config.mcpReadScope == .recent10 ? 10 : 50
+            let limit = min(maxAllowed, max(1, (arguments["limit"] as? Int) ?? 10))
             let pinnedOnly = (arguments["pinned_only"] as? Bool) ?? false
             let typeStr = (arguments["type"] as? String) ?? "all"
             let filter: ClipboardFilter = pinnedOnly ? .pinned : (ClipboardFilter(rawValue: typeStr) ?? .all)
@@ -135,23 +201,40 @@ public final class MCPServerHandler: @unchecked Sendable {
                 if !config.mcpAllowImages {
                     items = items.filter { $0.type != .image }
                 }
-                return jsonToolResponse(items.map { serializeItem($0, allowImages: config.mcpAllowImages) })
+                let payloads = items.compactMap { serializeItemIfAllowed($0, allowImages: config.mcpAllowImages, redactSensitive: config.mcpRedactSensitive) }
+                return jsonToolResponse(payloads)
             } catch {
                 return textToolResponse("Query failed: \(error)", isError: true)
             }
 
         case "search_clipboard":
-            let query = (arguments["query"] as? String) ?? ""
-            let limit = min(50, max(1, (arguments["limit"] as? Int) ?? 15))
+            let query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                return textToolResponse("Missing required 'query' argument.", isError: true)
+            }
+            let requestedLimit = min(50, max(1, (arguments["limit"] as? Int) ?? 15))
             let typeStr = (arguments["type"] as? String) ?? "all"
             let filter = ClipboardFilter(rawValue: typeStr) ?? .all
 
             do {
-                var items = try store.fetchSummaries(filter: filter, query: query, limit: limit, offset: 0)
+                var items: [ClipboardItemSummary]
+                if config.mcpReadScope == .recent10 {
+                    let top10 = try store.fetchSummaries(filter: filter, query: "", limit: 10, offset: 0)
+                    items = top10.filter { item in
+                        item.title.localizedCaseInsensitiveContains(query)
+                            || item.previewText.localizedCaseInsensitiveContains(query)
+                            || item.sourceAppName.localizedCaseInsensitiveContains(query)
+                            || (item.urlString?.localizedCaseInsensitiveContains(query) ?? false)
+                    }
+                    items = Array(items.prefix(min(10, requestedLimit)))
+                } else {
+                    items = try store.fetchSummaries(filter: filter, query: query, limit: requestedLimit, offset: 0)
+                }
                 if !config.mcpAllowImages {
                     items = items.filter { $0.type != .image }
                 }
-                return jsonToolResponse(items.map { serializeItem($0, allowImages: config.mcpAllowImages) })
+                let payloads = items.compactMap { serializeItemIfAllowed($0, allowImages: config.mcpAllowImages, redactSensitive: config.mcpRedactSensitive) }
+                return jsonToolResponse(payloads)
             } catch {
                 return textToolResponse("Search failed: \(error)", isError: true)
             }
@@ -182,7 +265,7 @@ public final class MCPServerHandler: @unchecked Sendable {
         }
     }
 
-    private func serializeItem(_ item: ClipboardItemSummary, allowImages: Bool) -> [String: Any] {
+    private func serializeItemIfAllowed(_ item: ClipboardItemSummary, allowImages: Bool, redactSensitive: Bool) -> [String: Any]? {
         var dict: [String: Any] = [
             "id": item.id,
             "type": item.type.rawValue,
@@ -200,6 +283,13 @@ public final class MCPServerHandler: @unchecked Sendable {
             }
         } else {
             let full = (try? store.fetchFullText(id: item.id)) ?? item.previewText
+            if redactSensitive && (
+                SensitiveContentFilter.containsSensitiveData(full)
+                || SensitiveContentFilter.containsSensitiveData(item.title)
+                || (item.urlString.map(SensitiveContentFilter.containsSensitiveData) ?? false)
+            ) {
+                return nil
+            }
             dict["content"] = full
             if let url = item.urlString { dict["url"] = url }
         }

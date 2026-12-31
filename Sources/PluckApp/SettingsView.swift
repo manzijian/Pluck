@@ -273,6 +273,26 @@ struct SettingsView: View {
                 }
             ))
 
+            Picker("读取范围", selection: Binding(
+                get: { appState.config.mcpReadScope },
+                set: {
+                    appState.config.mcpReadScope = $0
+                    appState.saveConfig()
+                }
+            )) {
+                ForEach(MCPReadScope.allCases, id: \.self) { scope in
+                    Text(scope.title).tag(scope)
+                }
+            }
+
+            Toggle("敏感内容正则脱敏", isOn: Binding(
+                get: { appState.config.mcpRedactSensitive },
+                set: {
+                    appState.config.mcpRedactSensitive = $0
+                    appState.saveConfig()
+                }
+            ))
+
             Toggle("允许读取图片元数据", isOn: Binding(
                 get: { appState.config.mcpAllowImages },
                 set: {
@@ -288,6 +308,10 @@ struct SettingsView: View {
                     appState.saveConfig()
                 }
             ))
+
+            Text("开启脱敏后，密码、Token、私钥及银行卡号条目不会返回给外部 AI。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             Section("MCP 地址与配置") {
                 VStack(alignment: .leading, spacing: 6) {

@@ -186,10 +186,26 @@ final class PasteCoreTests: XCTestCase {
             sourceAppBundleID: "com.apple.Terminal"
         )
 
+        // MCP must be disabled by default until user enables it manually
+        XCTAssertFalse(AppConfig.default.mcpEnabled)
+        XCTAssertEqual(AppConfig.default.mcpReadScope, .recent10)
+        XCTAssertTrue(AppConfig.default.mcpRedactSensitive)
+        XCTAssertFalse(AppConfig.default.mcpAllowWrite)
+
         var writtenText: String?
         let handler = MCPServerHandler(store: store, configStore: configStore) { txt in
             writtenText = txt
         }
+
+        // Verify disabled by default
+        let defaultBlockedResp = handler.handleLine(#"{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"get_recent_clipboard","arguments":{}}}"#)
+        XCTAssertTrue(defaultBlockedResp!.contains("disabled"))
+
+        // Enable MCP and allow write for tool testing
+        var enabled = AppConfig.default
+        enabled.mcpEnabled = true
+        enabled.mcpAllowWrite = true
+        configStore.save(enabled)
 
         let initResp = handler.handleLine(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
         XCTAssertNotNil(initResp)
@@ -212,6 +228,59 @@ final class PasteCoreTests: XCTestCase {
         configStore.save(disabled)
         let blockedResp = handler.handleLine(#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_recent_clipboard","arguments":{}}}"#)
         XCTAssertTrue(blockedResp!.contains("disabled"))
+    }
+
+    func testMCPSensitiveContentFilterAndReadScopes() throws {
+        XCTAssertTrue(SensitiveContentFilter.containsSensitiveData("OPENAI_KEY sk-abcdefghijklmnopqrstuvwxyz123456"))
+        XCTAssertTrue(SensitiveContentFilter.containsSensitiveData("token: ghp_1234567890abcdefghij1234567890"))
+        XCTAssertTrue(SensitiveContentFilter.containsSensitiveData("password=mySuperSecret99"))
+        XCTAssertTrue(SensitiveContentFilter.containsSensitiveData("card 4532 0151 1283 0366"))
+        XCTAssertFalse(SensitiveContentFilter.containsSensitiveData("Order ID 12345678901234567 note"))
+
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        for i in 1...12 {
+            try store.recordTextItem(
+                text: "Normal note \(i)",
+                type: .text,
+                title: "Normal note \(i)",
+                previewText: "Normal note \(i)",
+                sourceAppName: "Notes",
+                sourceAppBundleID: "com.apple.Notes",
+                now: base.addingTimeInterval(Double(i * 10))
+            )
+        }
+        try store.recordTextItem(
+            text: "secret=topSecretPassword123",
+            type: .text,
+            title: "secret=topSecretPassword123",
+            previewText: "secret=topSecretPassword123",
+            sourceAppName: "Notes",
+            sourceAppBundleID: "com.apple.Notes",
+            now: base.addingTimeInterval(200)
+        )
+
+        var cfg = AppConfig.default
+        cfg.mcpEnabled = true
+        cfg.mcpReadScope = .recent10
+        cfg.mcpRedactSensitive = true
+        configStore.save(cfg)
+
+        let handler = MCPServerHandler(store: store, configStore: configStore)
+        let recentResp = handler.handleLine(#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_recent_clipboard","arguments":{"limit":50}}}"#) ?? ""
+        XCTAssertFalse(recentResp.contains("topSecretPassword123"))
+        XCTAssertTrue(recentResp.contains("Normal note 12"))
+        // Item #1 and #2 fall outside recent10 window
+        XCTAssertFalse(recentResp.contains("\"Normal note 1\""))
+        XCTAssertFalse(recentResp.contains("\"Normal note 2\""))
+
+        // searchOnly blocks direct recent listing while allowing search
+        cfg.mcpReadScope = .searchOnly
+        configStore.save(cfg)
+        let recentBlocked = handler.handleLine(#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_recent_clipboard","arguments":{}}}"#) ?? ""
+        XCTAssertTrue(recentBlocked.contains("searchOnly"))
+        let searchResp = handler.handleLine(#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"search_clipboard","arguments":{"query":"Normal note 1"}}}"#) ?? ""
+        XCTAssertTrue(searchResp.contains("Normal note 1"))
+        XCTAssertFalse(searchResp.contains("topSecretPassword123"))
     }
 
     func testConfigDecodingDefaultsNewFields() throws {

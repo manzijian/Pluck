@@ -164,6 +164,20 @@ public enum RetentionMaxCountOption: Int, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum MCPReadScope: String, Codable, CaseIterable, Sendable {
+    case recent10
+    case all
+    case searchOnly
+
+    public var title: String {
+        switch self {
+        case .recent10: return "仅最近 10 条"
+        case .all: return "全部历史"
+        case .searchOnly: return "仅允许搜索"
+        }
+    }
+}
+
 public struct AppConfig: Codable, Equatable, Sendable {
     public var shortcutKeyCode: UInt32
     public var shortcutModifiers: UInt32
@@ -180,6 +194,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var ignorePasswordManagers: Bool
     public var blacklistBundleIDs: [String]
     public var mcpEnabled: Bool
+    public var mcpReadScope: MCPReadScope
+    public var mcpRedactSensitive: Bool
     public var mcpAllowWrite: Bool
     public var mcpAllowImages: Bool
     public var lastWindowX: Double?
@@ -201,6 +217,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         ignorePasswordManagers: Bool,
         blacklistBundleIDs: [String],
         mcpEnabled: Bool,
+        mcpReadScope: MCPReadScope = .recent10,
+        mcpRedactSensitive: Bool = true,
         mcpAllowWrite: Bool,
         mcpAllowImages: Bool,
         lastWindowX: Double?,
@@ -221,6 +239,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.ignorePasswordManagers = ignorePasswordManagers
         self.blacklistBundleIDs = blacklistBundleIDs
         self.mcpEnabled = mcpEnabled
+        self.mcpReadScope = mcpReadScope
+        self.mcpRedactSensitive = mcpRedactSensitive
         self.mcpAllowWrite = mcpAllowWrite
         self.mcpAllowImages = mcpAllowImages
         self.lastWindowX = lastWindowX
@@ -245,6 +265,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         ignorePasswordManagers = try c.decodeIfPresent(Bool.self, forKey: .ignorePasswordManagers) ?? def.ignorePasswordManagers
         blacklistBundleIDs = try c.decodeIfPresent([String].self, forKey: .blacklistBundleIDs) ?? def.blacklistBundleIDs
         mcpEnabled = try c.decodeIfPresent(Bool.self, forKey: .mcpEnabled) ?? def.mcpEnabled
+        mcpReadScope = try c.decodeIfPresent(MCPReadScope.self, forKey: .mcpReadScope) ?? def.mcpReadScope
+        mcpRedactSensitive = try c.decodeIfPresent(Bool.self, forKey: .mcpRedactSensitive) ?? def.mcpRedactSensitive
         mcpAllowWrite = try c.decodeIfPresent(Bool.self, forKey: .mcpAllowWrite) ?? def.mcpAllowWrite
         mcpAllowImages = try c.decodeIfPresent(Bool.self, forKey: .mcpAllowImages) ?? def.mcpAllowImages
         lastWindowX = try c.decodeIfPresent(Double.self, forKey: .lastWindowX)
@@ -272,8 +294,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
                 "com.bitwarden.desktop",
                 "com.apple.keychainaccess"
             ],
-            mcpEnabled: true,
-            mcpAllowWrite: true,
+            mcpEnabled: false,
+            mcpReadScope: .recent10,
+            mcpRedactSensitive: true,
+            mcpAllowWrite: false,
             mcpAllowImages: true,
             lastWindowX: nil,
             lastWindowY: nil
