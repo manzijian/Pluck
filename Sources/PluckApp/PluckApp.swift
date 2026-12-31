@@ -34,6 +34,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.appState.pinnedScreenCount = count
             self?.appState.arePinnedScreensHidden = hidden
         }
+        pinnedController.onOCRImage = { [weak self] image, autoTranslate in
+            self?.ocrTranslateController.presentOCR(from: image, autoTranslate: autoTranslate)
+        }
 
         screenshotController = ScreenshotOverlayController(
             pinnedController: pinnedController,
@@ -42,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             },
             onOCRImage: { [weak self] image, autoTranslate in
                 self?.ocrTranslateController.presentOCR(from: image, autoTranslate: autoTranslate)
+            },
+            pinnedWindowIDsProvider: { [weak self] in
+                self?.pinnedController.activeWindowIDs ?? []
             }
         )
 
@@ -76,6 +82,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         appState.onClearPinnedScreens = { [weak self] in
             self?.pinnedController.closeAll()
+        }
+        appState.onResetPinnedPassthrough = { [weak self] in
+            self?.pinnedController.resetPassthroughAll()
         }
         appState.onOCRImage = { [weak self] image, autoTranslate in
             self?.ocrTranslateController.presentOCR(from: image, autoTranslate: autoTranslate)
@@ -168,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 470),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 500),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false

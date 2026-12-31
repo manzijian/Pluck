@@ -214,6 +214,27 @@ public final class SQLiteStore: @unchecked Sendable {
         }
     }
 
+    /// Checks whether an image with the given content hash is already stored and bumps its metadata if so.
+    public func bumpDuplicateImageIfPresent(
+        contentHash: String,
+        sourceAppName: String,
+        sourceAppBundleID: String,
+        now: Date = Date()
+    ) throws -> Int64? {
+        try queue.sync {
+            guard let existingID = try existingItemID(forHash: contentHash) else {
+                return nil
+            }
+            try bumpExistingImage(
+                id: existingID,
+                sourceAppName: sourceAppName,
+                sourceAppBundleID: sourceAppBundleID,
+                now: now
+            )
+            return existingID
+        }
+    }
+
     @discardableResult
     public func recordImageItem(
         saved: SavedImageResult,
@@ -230,8 +251,12 @@ public final class SQLiteStore: @unchecked Sendable {
                 if saved.thumbnailPath != saved.originalPath {
                     try? FileManager.default.removeItem(atPath: saved.thumbnailPath)
                 }
-                try bumpExisting(id: existingID, sourceAppName: sourceAppName, sourceAppBundleID: sourceAppBundleID, now: now)
-                try recordHourlyStat(date: now, type: .image, appName: sourceAppName)
+                try bumpExistingImage(
+                    id: existingID,
+                    sourceAppName: sourceAppName,
+                    sourceAppBundleID: sourceAppBundleID,
+                    now: now
+                )
                 return existingID
             }
 
@@ -256,6 +281,11 @@ public final class SQLiteStore: @unchecked Sendable {
             try recordHourlyStat(date: now, type: .image, appName: sourceAppName)
             return id
         }
+    }
+
+    private func bumpExistingImage(id: Int64, sourceAppName: String, sourceAppBundleID: String, now: Date) throws {
+        try bumpExisting(id: id, sourceAppName: sourceAppName, sourceAppBundleID: sourceAppBundleID, now: now)
+        try recordHourlyStat(date: now, type: .image, appName: sourceAppName)
     }
 
     private func existingItemID(forHash hash: String) throws -> Int64? {

@@ -19,6 +19,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     private let appState: AppState
     private let panelSize = NSSize(width: 860, height: 560)
     private var keyMonitor: Any?
+    private weak var previousFrontApp: NSRunningApplication?
     var onRequestOpenAnalytics: (() -> Void)?
     var onRequestOpenSettings: (() -> Void)?
     var onRequestScreenshot: (() -> Void)?
@@ -41,6 +42,10 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.bundleIdentifier != Bundle.main.bundleIdentifier {
+            previousFrontApp = front
+        }
         let panel = ensurePanel()
         positionPanel(panel)
         appState.reloadItems()
@@ -54,6 +59,9 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         removeKeyMonitor()
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
+        if appState.config.autoPasteAfterSelect, NSApp.isActive {
+            previousFrontApp?.activate()
+        }
         appState.releaseTransientMemoryOnHide()
     }
 

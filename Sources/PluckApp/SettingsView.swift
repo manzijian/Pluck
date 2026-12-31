@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ApplicationServices
 import Carbon.HIToolbox
 import UniformTypeIdentifiers
 import PasteCore
@@ -24,8 +25,11 @@ struct SettingsView: View {
 
             mcpTab
                 .tabItem { Label("MCP", systemImage: "cpu") }
+
+            aboutTab
+                .tabItem { Label("关于", systemImage: "info.circle") }
         }
-        .frame(width: 560, height: 440)
+        .frame(width: 560, height: 470)
         .onAppear {
             appState.refreshStats()
         }
@@ -77,6 +81,28 @@ struct SettingsView: View {
                         appState.saveConfig()
                     }
                 ))
+
+                Toggle("选中后自动粘贴到当前焦点", isOn: Binding(
+                    get: { appState.config.autoPasteAfterSelect },
+                    set: {
+                        appState.config.autoPasteAfterSelect = $0
+                        appState.saveConfig()
+                    }
+                ))
+
+                if appState.config.autoPasteAfterSelect && !AXIsProcessTrusted() {
+                    HStack(spacing: 8) {
+                        Text("需要辅助功能权限")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("授权") {
+                            AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
 
                 Picker("状态栏点击", selection: Binding(
                     get: { appState.config.menuBarClickMode },
@@ -313,6 +339,70 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var aboutTab: some View {
+        Form {
+            Section {
+                VStack(spacing: 10) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    Text("Pluck")
+                        .font(.title2.weight(.semibold))
+
+                    Text("版本 \(UpdateChecker.currentAppVersion())")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    Text("轻量 macOS 剪贴板、截图贴图与离线 OCR 工具")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            }
+
+            Section {
+                aboutLinkRow(
+                    title: "GitHub 项目主页",
+                    systemImage: "chevron.left.forwardslash.chevron.right",
+                    urlString: "https://github.com/manzijian/Pluck"
+                )
+                aboutLinkRow(
+                    title: "版本更新 (Releases)",
+                    systemImage: "arrow.down.circle",
+                    urlString: "https://github.com/manzijian/Pluck/releases"
+                )
+                aboutLinkRow(
+                    title: "问题反馈 (Issues)",
+                    systemImage: "exclamationmark.bubble",
+                    urlString: "https://github.com/manzijian/Pluck/issues"
+                )
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private func aboutLinkRow(title: String, systemImage: String, urlString: String) -> some View {
+        if let url = URL(string: urlString) {
+            Link(destination: url) {
+                HStack {
+                    Label(title, systemImage: systemImage)
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private var mcpBinaryPath: String {

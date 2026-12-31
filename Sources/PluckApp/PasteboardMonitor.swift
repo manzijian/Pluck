@@ -56,7 +56,10 @@ final class PasteboardMonitor {
         switch item.type {
         case .image:
             if let path = item.originalPath, let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-                if let image = NSImage(data: data) {
+                let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47]
+                if data.starts(with: pngMagic) {
+                    pasteboard.setData(data, forType: .png)
+                } else if let image = NSImage(data: data) {
                     pasteboard.writeObjects([image])
                 } else {
                     pasteboard.setData(data, forType: .png)
@@ -130,6 +133,14 @@ final class PasteboardMonitor {
         if let imageData = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
             let store = self.store
             runBackgroundIngest {
+                let hash = ClipboardClassifier.sha256Hex(imageData)
+                if (try? store.bumpDuplicateImageIfPresent(
+                    contentHash: hash,
+                    sourceAppName: appName,
+                    sourceAppBundleID: bundleID
+                )) != nil {
+                    return true
+                }
                 if let saved = try? ImageStorage.persistImageData(imageData, paths: store.paths) {
                     _ = try? store.recordImageItem(
                         saved: saved,

@@ -40,6 +40,7 @@ final class ScreenshotOverlayPanel: NSPanel {
 final class ScreenshotOverlayController {
     private var panels: [ScreenshotOverlayPanel] = []
     private let pinnedController: PinnedImageWindowController
+    private let pinnedWindowIDsProvider: @MainActor () -> Set<CGWindowID>
     private let onImageCopied: () -> Void
     private let onOCRImage: (NSImage, Bool) -> Void
     private var isCapturing = false
@@ -47,11 +48,13 @@ final class ScreenshotOverlayController {
     init(
         pinnedController: PinnedImageWindowController,
         onImageCopied: @escaping () -> Void,
-        onOCRImage: @escaping (NSImage, Bool) -> Void
+        onOCRImage: @escaping (NSImage, Bool) -> Void,
+        pinnedWindowIDsProvider: @escaping @MainActor () -> Set<CGWindowID> = { [] }
     ) {
         self.pinnedController = pinnedController
         self.onImageCopied = onImageCopied
         self.onOCRImage = onOCRImage
+        self.pinnedWindowIDsProvider = pinnedWindowIDsProvider
     }
 
     func startCapture() {
@@ -75,6 +78,8 @@ final class ScreenshotOverlayController {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                 let ownBundle = Bundle.main.bundleIdentifier ?? "com.zijian.pluck"
                 let ownApps = content.applications.filter { $0.bundleIdentifier == ownBundle }
+                let pinnedIDs = pinnedWindowIDsProvider()
+                let pinnedSCWindows = content.windows.filter { pinnedIDs.contains(CGWindowID($0.windowID)) }
 
                 let primaryScreen = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main
                 let primaryHeight = primaryScreen?.frame.height ?? 900
@@ -94,7 +99,7 @@ final class ScreenshotOverlayController {
                         continue
                     }
 
-                    let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+                    let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: pinnedSCWindows)
                     let screenLeftCG = screen.frame.minX
                     let screenTopCG = primaryHeight - screen.frame.maxY
                     let screenBoundsLocal = CGRect(origin: .zero, size: screen.frame.size)
@@ -290,6 +295,7 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
         case movingSelection(offset: CGPoint)
         case resizing(handle: ResizeHandle, anchorRect: CGRect, startPoint: CGPoint)
         case drawingAnnotation(start: CGPoint, points: [CGPoint])
+        case draggingTextAnnotation(index: Int, offset: CGPoint)
     }
 
     private enum ResizeHandle: CaseIterable {
@@ -333,6 +339,11 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
     private var hoveredWindowRect: CGRect?
     private var selectionRect: CGRect?
     private var annotations: [ScreenshotAnnotation] = []
+    private var redoAnnotations: [ScreenshotAnnotation] = []
+    private var editingTextAnnotationIndex: Int?
+    private var cachedMosaicImage: CGImage?
+    private var cachedMosaicCols: Int = 0
+    private var cachedMosaicRows: Int = 0
     private var nextStepNumber = 1
     private var trackingArea: NSTrackingArea?
 
@@ -544,16 +555,23 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
         case .selected:
             guard let sel = selectionRect else { return }
 
-            if event.clickCount == 2 && sel.contains(pt) && toolbarModel.activeTool == .select {
-                confirmCopy()
-                return
-            }
-
             if toolbarModel.activeTool == .select {
                 if let handle = handleHitTest(at: pt, in: sel) {
                     hideToolbar()
                     mode = .resizing(handle: handle, anchorRect: sel, startPoint: pt)
                     syncLayers(animatedMask: false)
+                    return
+                }
+                if let textIdx = textAnnotationHitTest(at: pt) {
+                    if event.clickCount == 2 {
+                        beginEditingTextAnnotation(at: textIdx)
+                    } else if case .text(_, let origin) = annotations[textIdx].kind {
+                        mode = .draggingTextAnnotation(index: textIdx, offset: CGPoint(x: pt.x - origin.x, y: pt.y - origin.y))
+                    }
+                    return
+                }
+                if event.clickCount == 2 && sel.contains(pt) {
+                    confirmCopy()
                     return
                 }
                 if sel.contains(pt) {
@@ -565,13 +583,24 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
                 return
             }
 
-            guard sel.contains(pt) else { return }
             if toolbarModel.activeTool == .text {
+                if let textIdx = textAnnotationHitTest(at: pt) {
+                    if event.clickCount == 2 {
+                        beginEditingTextAnnotation(at: textIdx)
+                    } else if case .text(_, let origin) = annotations[textIdx].kind {
+                        mode = .draggingTextAnnotation(index: textIdx, offset: CGPoint(x: pt.x - origin.x, y: pt.y - origin.y))
+                    }
+                    return
+                }
+                guard sel.contains(pt) else { return }
                 beginTextInput(at: pt)
                 return
             }
+
+            guard sel.contains(pt) else { return }
             if toolbarModel.activeTool == .stepNumber {
                 annotations.append(ScreenshotAnnotation(kind: .stepNumber(nextStepNumber, pt), color: toolbarModel.strokeColor, lineWidth: 2))
+                redoAnnotations.removeAll()
                 nextStepNumber += 1
                 toolbarModel.canUndo = true
                 overlayView.needsDisplay = true
@@ -614,6 +643,17 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
             mode = .drawingAnnotation(start: start, points: points)
             overlayView.needsDisplay = true
 
+        case .draggingTextAnnotation(let index, let offset):
+            guard annotations.indices.contains(index),
+                  case .text(let str, _) = annotations[index].kind else { break }
+            var nextOrigin = CGPoint(x: pt.x - offset.x, y: pt.y - offset.y)
+            if let sel = selectionRect {
+                nextOrigin.x = max(sel.minX, min(max(sel.minX, sel.maxX - 16), nextOrigin.x))
+                nextOrigin.y = max(sel.minY, min(max(sel.minY, sel.maxY - 16), nextOrigin.y))
+            }
+            annotations[index].kind = .text(str, nextOrigin)
+            overlayView.needsDisplay = true
+
         default:
             break
         }
@@ -651,6 +691,10 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
             mode = .selected
             overlayView.needsDisplay = true
 
+        case .draggingTextAnnotation:
+            mode = .selected
+            overlayView.needsDisplay = true
+
         default:
             break
         }
@@ -679,7 +723,11 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if event.modifierFlags.contains(.command) {
             if chars == "z" {
-                undoLastAnnotation()
+                if event.modifierFlags.contains(.shift) {
+                    redoLastAnnotation()
+                } else {
+                    undoLastAnnotation()
+                }
                 return
             }
             if chars == "s" && selectionRect != nil {
@@ -794,7 +842,8 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
         if let sel = selectionRect {
             ctx.saveGState()
             ctx.clip(to: sel)
-            for ann in annotations {
+            for (idx, ann) in annotations.enumerated() {
+                if idx == editingTextAnnotationIndex { continue }
                 drawAnnotation(ann, in: ctx)
             }
             if case .drawingAnnotation(let start, let points) = mode, let last = points.last {
@@ -900,23 +949,82 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
     }
 
     private func drawMosaic(along pts: [CGPoint], blockSize: CGFloat, in ctx: CGContext) {
-        var visited: Set<String> = []
+        guard let mosaicImg = ensureMosaicImage(blockSize: blockSize) else { return }
+        let cols = cachedMosaicCols
+        let rows = cachedMosaicRows
+        guard cols > 0, rows > 0 else { return }
+
+        var rects: [CGRect] = []
+        var visited: Set<Int> = []
         for p in pts {
             for dx in stride(from: -blockSize, through: blockSize, by: blockSize) {
                 for dy in stride(from: -blockSize, through: blockSize, by: blockSize) {
-                    let bx = floor((p.x + dx) / blockSize) * blockSize
-                    let by = floor((p.y + dy) / blockSize) * blockSize
-                    let key = "\(Int(bx)),\(Int(by))"
+                    let col = Int(floor((p.x + dx) / blockSize))
+                    let row = Int(floor((p.y + dy) / blockSize))
+                    guard col >= 0, col < cols, row >= 0, row < rows else { continue }
+                    let key = row * cols + col
                     guard visited.insert(key).inserted else { continue }
-                    let block = CGRect(x: bx, y: by, width: blockSize, height: blockSize)
-                    let samplePt = CGPoint(x: bx + blockSize / 2, y: by + blockSize / 2)
-                    if let color = sampledNSColor(at: samplePt) {
-                        ctx.setFillColor(color.cgColor)
-                        ctx.fill(block)
-                    }
+                    rects.append(CGRect(
+                        x: CGFloat(col) * blockSize,
+                        y: CGFloat(row) * blockSize,
+                        width: blockSize,
+                        height: blockSize
+                    ))
                 }
             }
         }
+        guard !rects.isEmpty else { return }
+
+        let fullGridW = CGFloat(cols) * blockSize
+        let fullGridH = CGFloat(rows) * blockSize
+        ctx.saveGState()
+        ctx.clip(to: rects)
+        ctx.interpolationQuality = .none
+        ctx.translateBy(x: 0, y: fullGridH)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(mosaicImg, in: CGRect(x: 0, y: 0, width: fullGridW, height: fullGridH))
+        ctx.restoreGState()
+    }
+
+    private func ensureMosaicImage(blockSize: CGFloat) -> CGImage? {
+        if let cachedMosaicImage { return cachedMosaicImage }
+        guard bounds.width > 0, bounds.height > 0, blockSize > 0 else { return nil }
+
+        let cols = max(1, Int(ceil(bounds.width / blockSize)))
+        let rows = max(1, Int(ceil(bounds.height / blockSize)))
+        let colorSpace = cgImage.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+
+        guard let mosaicCtx = CGContext(
+            data: nil,
+            width: cols,
+            height: rows,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+
+        mosaicCtx.interpolationQuality = .medium
+        let gridWidthPts = bounds.width / blockSize
+        let gridHeightPts = bounds.height / blockSize
+        mosaicCtx.draw(
+            cgImage,
+            in: CGRect(
+                x: 0,
+                y: CGFloat(rows) - gridHeightPts,
+                width: gridWidthPts,
+                height: gridHeightPts
+            )
+        )
+
+        guard let img = mosaicCtx.makeImage() else { return nil }
+        cachedMosaicCols = cols
+        cachedMosaicRows = rows
+        cachedMosaicImage = img
+        return img
     }
 
     // MARK: - Actions & Export
@@ -944,27 +1052,71 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
     private func commitAnnotation(start: CGPoint, end: CGPoint, points: [CGPoint]) {
         if let ann = makeAnnotation(start: start, end: end, points: points) {
             annotations.append(ann)
+            redoAnnotations.removeAll()
             toolbarModel.canUndo = !annotations.isEmpty
         }
     }
 
     private func undoLastAnnotation() {
-        guard !annotations.isEmpty else { return }
-        if case .stepNumber = annotations.last?.kind {
+        guard let last = annotations.popLast() else { return }
+        if case .stepNumber = last.kind {
             nextStepNumber = max(1, nextStepNumber - 1)
         }
-        annotations.removeLast()
+        redoAnnotations.append(last)
         toolbarModel.canUndo = !annotations.isEmpty
         overlayView.needsDisplay = true
     }
 
+    private func redoLastAnnotation() {
+        guard let restored = redoAnnotations.popLast() else { return }
+        if case .stepNumber(let num, _) = restored.kind {
+            nextStepNumber = max(nextStepNumber, num + 1)
+        }
+        annotations.append(restored)
+        toolbarModel.canUndo = !annotations.isEmpty
+        overlayView.needsDisplay = true
+    }
+
+    private func textAnnotationHitTest(at pt: CGPoint) -> Int? {
+        let font = NSFont.systemFont(ofSize: 16, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        for idx in annotations.indices.reversed() {
+            if idx == editingTextAnnotationIndex { continue }
+            if case .text(let str, let origin) = annotations[idx].kind {
+                let size = NSAttributedString(string: str, attributes: attrs).size()
+                let hitRect = CGRect(origin: origin, size: size).insetBy(dx: -6, dy: -4)
+                if hitRect.contains(pt) {
+                    return idx
+                }
+            }
+        }
+        return nil
+    }
+
     private func beginTextInput(at pt: CGPoint) {
+        openTextField(initialText: "", originPoint: CGPoint(x: pt.x, y: pt.y - 14), color: toolbarModel.strokeColor, editingIndex: nil)
+    }
+
+    private func beginEditingTextAnnotation(at index: Int) {
+        guard annotations.indices.contains(index),
+              case .text(let str, let origin) = annotations[index].kind else { return }
+        openTextField(
+            initialText: str,
+            originPoint: CGPoint(x: origin.x - 2, y: origin.y - 4),
+            color: annotations[index].color,
+            editingIndex: index
+        )
+    }
+
+    private func openTextField(initialText: String, originPoint: CGPoint, color: NSColor, editingIndex: Int?) {
         commitActiveTextFieldIfNeeded()
+        editingTextAnnotationIndex = editingIndex
+        overlayView.needsDisplay = true
 
         let boxWidth: CGFloat = 220
         let boxHeight: CGFloat = 28
-        var originX = pt.x
-        var originY = pt.y - boxHeight / 2
+        var originX = originPoint.x
+        var originY = originPoint.y
         if let sel = selectionRect {
             originX = max(sel.minX + 4, min(originX, max(sel.minX + 4, sel.maxX - boxWidth - 4)))
             originY = max(sel.minY + 4, min(originY, max(sel.minY + 4, sel.maxY - boxHeight - 4)))
@@ -976,8 +1128,9 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
         tf.isBezeled = false
         tf.drawsBackground = true
         tf.backgroundColor = NSColor.black.withAlphaComponent(0.58)
-        tf.textColor = toolbarModel.strokeColor
+        tf.textColor = color
         tf.font = .systemFont(ofSize: 16, weight: .semibold)
+        tf.stringValue = initialText
         tf.placeholderAttributedString = NSAttributedString(
             string: "输入文字…",
             attributes: [
@@ -1025,6 +1178,8 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
         guard let tf = activeTextField else { return }
         tf.removeFromSuperview()
         activeTextField = nil
+        editingTextAnnotationIndex = nil
+        overlayView.needsDisplay = true
         window?.makeFirstResponder(self)
     }
 
@@ -1032,11 +1187,24 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
         guard let tf = activeTextField else { return }
         let value = tf.stringValue.trimmingCharacters(in: .newlines)
         let origin = CGPoint(x: tf.frame.minX + 2, y: tf.frame.minY + 4)
+        let editIdx = editingTextAnnotationIndex
         tf.removeFromSuperview()
         activeTextField = nil
+        editingTextAnnotationIndex = nil
         window?.makeFirstResponder(self)
-        if !value.isEmpty {
+
+        if let editIdx, annotations.indices.contains(editIdx) {
+            if value.isEmpty {
+                annotations.remove(at: editIdx)
+            } else {
+                annotations[editIdx].kind = .text(value, origin)
+            }
+            redoAnnotations.removeAll()
+            toolbarModel.canUndo = !annotations.isEmpty
+            overlayView.needsDisplay = true
+        } else if !value.isEmpty {
             annotations.append(ScreenshotAnnotation(kind: .text(value, origin), color: toolbarModel.strokeColor, lineWidth: 1))
+            redoAnnotations.removeAll()
             toolbarModel.canUndo = true
             overlayView.needsDisplay = true
         }
@@ -1163,6 +1331,8 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
         hideToolbar()
         selectionRect = nil
         annotations.removeAll()
+        redoAnnotations.removeAll()
+        editingTextAnnotationIndex = nil
         nextStepNumber = 1
         toolbarModel.canUndo = false
         toolbarModel.activeTool = .select
@@ -1230,6 +1400,11 @@ private final class ScreenshotCanvasNSView: NSView, NSTextFieldDelegate {
     private func updateCursor(at pt: CGPoint) {
         guard let sel = selectionRect else {
             NSCursor.crosshair.set()
+            return
+        }
+        if (toolbarModel.activeTool == .select || toolbarModel.activeTool == .text),
+           textAnnotationHitTest(at: pt) != nil {
+            NSCursor.openHand.set()
             return
         }
         if toolbarModel.activeTool != .select {

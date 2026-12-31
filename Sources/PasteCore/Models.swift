@@ -171,6 +171,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var screenshotModifiers: UInt32
     public var popupPosition: PopupPositionMode
     public var autoCloseAfterCopy: Bool
+    public var autoPasteAfterSelect: Bool
     public var launchAtLogin: Bool
     public var showInDock: Bool
     public var menuBarClickMode: MenuBarClickMode
@@ -191,6 +192,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         screenshotModifiers: UInt32,
         popupPosition: PopupPositionMode,
         autoCloseAfterCopy: Bool,
+        autoPasteAfterSelect: Bool = false,
         launchAtLogin: Bool,
         showInDock: Bool,
         menuBarClickMode: MenuBarClickMode,
@@ -210,6 +212,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.screenshotModifiers = screenshotModifiers
         self.popupPosition = popupPosition
         self.autoCloseAfterCopy = autoCloseAfterCopy
+        self.autoPasteAfterSelect = autoPasteAfterSelect
         self.launchAtLogin = launchAtLogin
         self.showInDock = showInDock
         self.menuBarClickMode = menuBarClickMode
@@ -233,6 +236,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         screenshotModifiers = try c.decodeIfPresent(UInt32.self, forKey: .screenshotModifiers) ?? def.screenshotModifiers
         popupPosition = try c.decodeIfPresent(PopupPositionMode.self, forKey: .popupPosition) ?? def.popupPosition
         autoCloseAfterCopy = try c.decodeIfPresent(Bool.self, forKey: .autoCloseAfterCopy) ?? def.autoCloseAfterCopy
+        autoPasteAfterSelect = try c.decodeIfPresent(Bool.self, forKey: .autoPasteAfterSelect) ?? def.autoPasteAfterSelect
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? def.launchAtLogin
         showInDock = try c.decodeIfPresent(Bool.self, forKey: .showInDock) ?? def.showInDock
         menuBarClickMode = try c.decodeIfPresent(MenuBarClickMode.self, forKey: .menuBarClickMode) ?? def.menuBarClickMode
@@ -255,6 +259,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
             screenshotModifiers: UInt32(cmdKey),
             popupPosition: .screenCenter,
             autoCloseAfterCopy: true,
+            autoPasteAfterSelect: false,
             launchAtLogin: false,
             showInDock: false,
             menuBarClickMode: .menu,

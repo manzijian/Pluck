@@ -332,4 +332,61 @@ final class PasteCoreTests: XCTestCase {
             .upToDate(currentVersion: "1.0.0")
         )
     }
+
+    func testAutoPasteAfterSelectLegacyDecodingDefaultsFalse() throws {
+        XCTAssertFalse(AppConfig.default.autoPasteAfterSelect)
+
+        let legacyJSON = #"{"autoCloseAfterCopy":true,"launchAtLogin":false}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: legacyJSON)
+        XCTAssertFalse(decoded.autoPasteAfterSelect)
+        XCTAssertTrue(decoded.autoCloseAfterCopy)
+
+        var updated = decoded
+        updated.autoPasteAfterSelect = true
+        let reencoded = try JSONEncoder().encode(updated)
+        let roundTripped = try JSONDecoder().decode(AppConfig.self, from: reencoded)
+        XCTAssertTrue(roundTripped.autoPasteAfterSelect)
+    }
+
+    func testBumpDuplicateImageIfPresent() throws {
+        let missing = try store.bumpDuplicateImageIfPresent(
+            contentHash: "unknown-image-hash",
+            sourceAppName: "Preview",
+            sourceAppBundleID: "com.apple.Preview"
+        )
+        XCTAssertNil(missing)
+
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_120)
+        let saved = SavedImageResult(
+            originalPath: paths.blobsDirectory.appendingPathComponent("img.png").path,
+            thumbnailPath: paths.thumbnailsDirectory.appendingPathComponent("img.jpg").path,
+            width: 320,
+            height: 240,
+            byteSize: 1024,
+            contentHash: "known-image-hash"
+        )
+        let insertedID = try store.recordImageItem(
+            saved: saved,
+            sourceAppName: "Preview",
+            sourceAppBundleID: "com.apple.Preview",
+            now: t1
+        )
+
+        let bumpedID = try store.bumpDuplicateImageIfPresent(
+            contentHash: "known-image-hash",
+            sourceAppName: "Safari",
+            sourceAppBundleID: "com.apple.Safari",
+            now: t2
+        )
+        XCTAssertEqual(bumpedID, insertedID)
+
+        let items = try store.fetchSummaries(filter: .image, query: "", limit: 10, offset: 0)
+        XCTAssertEqual(items.count, 1)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.id, insertedID)
+        XCTAssertEqual(item.copyCount, 2)
+        XCTAssertEqual(item.sourceAppName, "Safari")
+        XCTAssertEqual(item.sourceAppBundleID, "com.apple.Safari")
+    }
 }

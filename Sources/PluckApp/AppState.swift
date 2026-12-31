@@ -1,5 +1,7 @@
 import Foundation
 import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
 import Observation
 import ServiceManagement
 import PasteCore
@@ -49,6 +51,7 @@ final class AppState {
     var onPinImageToScreen: ((NSImage, NSRect) -> Void)?
     var onToggleHidePinnedScreens: (() -> Void)?
     var onClearPinnedScreens: (() -> Void)?
+    var onResetPinnedPassthrough: (() -> Void)?
     var onOCRImage: ((NSImage, Bool) -> Void)?
     var onTranslateText: ((String) -> Void)?
     var onOpenAnalytics: (() -> Void)?
@@ -174,22 +177,32 @@ final class AppState {
             return
         }
         isLoadingMore = true
-        defer { isLoadingMore = false }
-        do {
-            let nextBatch = try store.fetchSummaries(
-                filter: activeFilter,
-                query: searchQuery,
-                limit: pageSize,
-                offset: items.count
-            )
-            hasMoreItems = nextBatch.count >= pageSize
-            if !nextBatch.isEmpty {
-                let existingIDs = Set(items.map(\.id))
-                let unique = nextBatch.filter { !existingIDs.contains($0.id) }
-                items.append(contentsOf: unique)
+        let filter = activeFilter
+        let query = searchQuery
+        let limit = pageSize
+        let offset = items.count
+        let store = self.store
+        Task {
+            let nextBatch: [ClipboardItemSummary]? = await Task.detached(priority: .userInitiated) {
+                try? store.fetchSummaries(
+                    filter: filter,
+                    query: query,
+                    limit: limit,
+                    offset: offset
+                )
+            }.value
+            self.isLoadingMore = false
+            guard let nextBatch else {
+                self.hasMoreItems = false
+                return
             }
-        } catch {
-            hasMoreItems = false
+            guard filter == self.activeFilter, query == self.searchQuery else { return }
+            self.hasMoreItems = nextBatch.count >= limit
+            if !nextBatch.isEmpty {
+                let existingIDs = Set(self.items.map(\.id))
+                let unique = nextBatch.filter { !existingIDs.contains($0.id) }
+                self.items.append(contentsOf: unique)
+            }
         }
     }
 
@@ -257,10 +270,35 @@ final class AppState {
 
     func copyItem(_ item: ClipboardItemSummary, plainTextOnly: Bool = false) {
         monitor?.writeItemToPasteboard(item, plainTextOnly: plainTextOnly)
-        showToast(item.type == .image ? "已复制图片" : "已复制")
-        if config.autoCloseAfterCopy {
+        if config.autoPasteAfterSelect {
             onClosePanel?()
+            if AXIsProcessTrusted() {
+                showToast(item.type == .image ? "已复制图片" : "已复制")
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(75))
+                    Self.postCommandVPaste()
+                }
+            } else {
+                showToast("已复制（请在设置授权辅助功能以自动粘贴）")
+            }
+        } else {
+            showToast(item.type == .image ? "已复制图片" : "已复制")
+            if config.autoCloseAfterCopy {
+                onClosePanel?()
+            }
         }
+    }
+
+    private static func postCommandVPaste() {
+        let source = CGEventSource(stateID: .hidSystemState)
+        let keyCode = CGKeyCode(kVK_ANSI_V)
+        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
+        keyDown?.flags = .maskCommand
+        keyDown?.post(tap: .cgSessionEventTap)
+
+        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+        keyUp?.flags = .maskCommand
+        keyUp?.post(tap: .cgSessionEventTap)
     }
 
     func openLink(_ item: ClipboardItemSummary) {

@@ -31,6 +31,21 @@ struct MenuBarPopoverView: View {
                 Spacer()
 
                 Button {
+                    if let url = URL(string: "https://github.com/manzijian/Pluck") {
+                        onClosePopover()
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Image(systemName: "link")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(.primary.opacity(0.06), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("GitHub 项目主页")
+
+                Button {
                     appState.togglePaused()
                 } label: {
                     HStack(spacing: 4) {
@@ -113,6 +128,9 @@ struct MenuBarPopoverView: View {
                     if appState.pinnedScreenCount > 0 {
                         Button(appState.arePinnedScreensHidden ? "显示全部贴图" : "隐藏全部贴图") {
                             appState.onToggleHidePinnedScreens?()
+                        }
+                        Button("恢复贴图可交互") {
+                            appState.onResetPinnedPassthrough?()
                         }
                         Button("关闭全部贴图", role: .destructive) {
                             appState.onClearPinnedScreens?()
